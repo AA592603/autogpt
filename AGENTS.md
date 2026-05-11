@@ -67,3 +67,46 @@ Scopes: - platform - platform/library - platform/marketplace - backend - backend
 - For changes touching `data/*.py`, validate user ID checks or explain why not needed.
 - If adding protected frontend routes, update `frontend/lib/supabase/middleware.ts`.
 - Use the linear ticket branch structure if given codex/open-1668-resume-dropped-runs
+
+## Cursor Cloud specific instructions
+
+### Infrastructure services (Docker)
+
+Before running backend or frontend, start the Docker infrastructure from `autogpt_platform/`:
+
+```bash
+sudo dockerd &>/tmp/dockerd.log &  # if not already running
+sudo docker compose up -d db kong auth redis-0 redis-1 redis-2 redis-init rabbitmq falkordb
+```
+
+Core services: PostgreSQL (port 5432), Supabase Auth (via Kong on port 8000), Redis Cluster (ports 17000-17002), RabbitMQ (port 5672). FalkorDB (port 6380) is optional (Graphiti memory, behind feature flag).
+
+### Database migrations
+
+After Docker infra is healthy, run from `autogpt_platform/backend`:
+
+```bash
+poetry run prisma migrate deploy
+poetry run prisma generate
+poetry run gen-prisma-stub
+```
+
+### Running the backend
+
+From `autogpt_platform/backend`: `poetry run app` starts all backend microservices (REST on 8006, WS on 8001, executor, scheduler, notification, database manager, copilot executor). Uses `ENABLE_EMAIL_AUTOCONFIRM=false` in the Docker GoTrue config, but the compose file overrides it with `GOTRUE_MAILER_AUTOCONFIRM: true` so signups are auto-confirmed locally.
+
+### Running the frontend
+
+The `pnpm dev` script in `autogpt_platform/frontend` runs `generate:api:force` first, which tries to fetch the OpenAPI spec from the live backend. If the backend is not yet serving, run `pnpm generate:api` (uses local spec) separately first, then start the dev server with `npx next dev --turbo`.
+
+### Frontend API generation
+
+The frontend depends on generated API client files in `src/app/api/__generated__/`. Without these, `pnpm types` will fail. Generate with `pnpm generate:api` (from local spec) or `pnpm generate:api:force` (fetches from running backend).
+
+### Gotchas
+
+- Docker-in-Docker requires `fuse-overlayfs` storage driver and `iptables-legacy` (already configured in the VM snapshot).
+- Poetry must be on PATH: `export PATH="$HOME/.local/bin:$PATH"`.
+- The `make init-env` target copies `.env.default` to `.env` for platform root, backend, and frontend; it is safe to re-run (uses `cp -n`).
+- Backend block tests: ~11 blocks fail in CI/locally due to missing fixtures or dependency issues (pre-existing, not environment-related). 986+ blocks pass.
+- Frontend tests: all 178 test files pass with `pnpm test:unit`.
